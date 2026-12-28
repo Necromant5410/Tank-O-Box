@@ -1,0 +1,226 @@
+"""Pack supplied 3D meshes, images and maps. Run from native/ with a Data directory argument."""
+from pathlib import Path
+import re,sys
+import numpy as np
+from PIL import Image,ImageDraw,ImageFont
+D=Path(sys.argv[1])
+objects=D/'objects'
+sprites=[]
+def sprite(im):
+    sprites.append(im.convert('RGBA'))
+    return len(sprites)-1
+
+
+from functools import lru_cache
+meshes=[]
+vertices=[]
+index={}
+@lru_cache(None)
+def texture(path):
+    pic=Image.open(path).convert('RGBA')
+    alpha=path.with_name(path.stem+'_a.gif')
+    if alpha.exists():pic.putalpha(Image.open(alpha).convert('L').resize(pic.size))
+    return sprite(pic)
+
+def read_mesh(path):
+    raw=path.read_bytes()
+    def array(key,n):
+        buf=re.search(rb'<Float Name="'+key+rb'" Type="Float">;(.*?)</Float>',raw,re.S)[1]
+        return np.frombuffer(buf,'<f').reshape(-1,n).copy()
+    xyz=array(b'Positions',3)
+    normal=array(b'Normals',3)
+    uv=array(b'UV0',2)
+    uv[:,1]=1-uv[:,1]
+    return np.hstack((xyz,normal,uv))
+
+def batch(arr,tex):
+    assert len(arr)%3==0
+    meshes.append((sum(len(a) for a in vertices),len(arr),tex))
+    vertices.append(arr)
+
+@lru_cache(None)
+def load_model(name):
+    tank=name.startswith('tank')
+    tree=name.startswith('tree')
+    src=(objects/((name[:11] if name.startswith("tank_01_3x3_") else name).replace('tube_3x1','tube_1x3')+'.scene')).read_text('latin1')
+    pairs=re.findall(r'Source="data/objects/models/([^"]+)"[^>]*>.*?Diffuse Image="data/objects/textures/([^"]+)"',src[src.find('Source="data/objects/models/'+name):] if name.startswith('tank_01_3x3_') else src,re.S|re.I)
+    model,tex=next(((p,t) for p,t in pairs if p.lower().startswith(name+'_poly')),pairs[0]) if tank else pairs[0]
+    if name=="fabrica_6x12":model,tex=pairs[2]
+    if name=="shtab_6x6": model,tex=next((p,t) for p,t in pairs if '_body-' in p.lower())
+    if name.startswith("tank_01_3x3_"):
+        model,tex=next((p,t) for p,t in pairs if p.startswith(name))
+
+    path=objects/'models'/model.lower()
+    arr=read_mesh(path)
+    folder=objects/'textures'
+    img=next(p for p in folder.iterdir() if p.stem.lower()==tex.lower())
+    if name in ('tank_02_3x3','tank_06_3x3'):
+        for shift,file in re.findall(r'Position="([^"]+)" Source="data/objects/models/(tank_0[26]_3x3_pCylinder[^"]+)"',src):
+            wheel=read_mesh(objects/'models'/file.lower())
+            wheel[:,:3]+=np.fromstring(shift,sep=' ')
+            arr=np.concatenate([arr,wheel])
+    if name.startswith('tank_01_3x3_'):arr[:,1]-=arr[:,1].min()
+    if name.startswith('tree'):arr[:,:3]*=1.4
+    if name=='mine':arr[:,:3]*=.4
+    batch(arr,texture(img))
+    return len(meshes)-1
+
+def scene():
+    src=(D/'interface/_day.scene').read_text()
+    for path,body in re.findall(r'Source="data/interface/models/(scene_2_[^"]+)">(.*?)</ModelFixed>',src,re.S|re.I):
+        if "pPlane" in path:continue
+        arr=read_mesh(D/'interface/models'/path.lower())
+        n=0
+        for count,name in re.findall(r'TrianglesCount="(\d+)".*?<Emissive Image="data/interface/textures/([^"]+)"',body,re.S):
+            end=n+3*int(count)
+            batch(arr[n:end],texture(D/'interface/textures'/(name+'.jpg')))
+            n=end
+        assert n==len(arr)
+    assert len(meshes)==17
+def font(sz):
+    path='/System/Library/Fonts/Supplemental/Arial Bold.ttf' if sys.platform=='darwin' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+    return ImageFont.truetype(path,sz)
+def text(ctx,xy,s,size,color='#fcf4d8',anchor='lt'):
+    ctx.text(xy,s,font=font(size),fill=color,anchor=anchor)
+def tile(w,h,bg=None):
+    im=Image.new('RGBA',(w,h),bg)
+    return im,ImageDraw.Draw(im)
+defs={}
+def mark(name):defs[name]=len(sprites)
+
+gold='#ffc865'
+white='#fff5dc'
+aqua='#71dfcb'
+muted='#a5bfc1'
+bg='#132429'
+labels=['Модернизация','Броня','Ускорение','Стоп-время','Авиаудар','Защита штаба']
+mark('PICKUPS')
+for bn in ['upgrade','tankshield','speedup','timestop','blowup','shield_shtab']:
+    texture(objects/'textures'/('bonus_'+bn+'.gif'))
+mark('ICONS')
+for i in range(5):texture(D/('levels/textures/enemy_%d.gif'%i))
+mark('METER')
+for bn in ['indikator_bg','indikator_green','indikator_red','upgrade_green']:
+    texture(D/'levels/textures'/(bn+'.gif'))
+mark('DIGITS')
+sheet=sprites[texture(D/'fonts/white_border.gif')]
+for x,y,w in re.findall(r'X="(\d+)" Y="(\d+)" Height="64" Width="(\d+)"',(D/'fonts/white_border.font').read_text())[:10]:
+    x,y,w=map(int,(x,y,w))
+    sprite(sheet.crop((x,y,x+w,y+64)))
+# The font sheet itself is not a digit.
+defs['DIGITS']+=1
+mark('FIRE')
+for n in ['fire','smoke','shot_hole']:texture(D/'textures'/(n+'.gif'))
+scene()
+defs['TANKS']=len(meshes)
+for name in ['tank_01_3x3','tank_01_3x3_0','tank_01_3x3_1','tank_01_3x3_2']+['tank_0%d_3x3'%i for i in range(2,7)]:
+    load_model(name)
+defs['CHUTE']=len(meshes)
+chute=read_mesh(objects/'models/parashute_polysurface1.model')
+chute[:,1]-=chute[:,1].min()
+batch(chute,texture(objects/'textures/parashute.jpg'))
+# A single texture per terrain. Rotate once on entering the level.
+mark('GROUND')
+for i in range(12):
+    sprite(Image.open(D/('levels/Terrains/terrain_%02d.jpg'%i)).crop((0,0,960,960)).resize((720,720)))
+def init(row):
+    if isinstance(row,(list,tuple)):return '{'+','.join(map(init,row))+'}'
+    return str(row)
+def label(s,sz,w=194,h=28,col=white):
+    im,p=tile(w,h)
+    while p.textlength(s,font=font(sz))>w-4:sz-=1
+    text(p,(1,h//2),s,sz,col,'lm')
+    return sprite(im)
+defs['NUMBERS']=len(sprites)
+for size in [17,24]:
+    for i in range(10):
+        im,p=tile(17,30)
+        text(p,(8,14),str(i),size,white,'mm')
+        sprite(im)
+mark('TIMERS')
+for s in labels:label(s,14,128,26,gold)
+mark('WEAPONS')
+for s in ['Обычный снаряд','Скорострельность','Двойной урон','Двойной + ракеты']:label(s,15,194,26,aqua)
+mark('PANEL')
+panel,p=tile(216,720,bg)
+p.rectangle((0,0,215,4),gold)
+text(p,(14,19),'TANK-O-BOX',25)
+for y in [109,254,375,530]:p.line((14,y,202,y),'#33494d',2)
+for x,y,s in [(14,59,'МИССИЯ'),(14,128,'СЧЁТ'),(113,128,'РЕКОРД'),(14,188,'ЖИЗНИ'),(112,188,'ВРАГИ'),(14,271,'БРОНЯ'),(14,315,'ОРУЖИЕ'),(14,393,'БОНУСЫ')]:
+    text(p,(x,y),s,13,muted)
+for i,(a,b) in enumerate([('WASD / ↑↓←→','Ход'),('Пробел','Огонь'),('P','Пауза'),('R','Заново'),('Tab','Миссии'),('M','Звук'),('Esc','Выход')]):
+    text(p,(14,548+23*i),a,14,white)
+    text(p,(201,548+23*i),b,14,muted,'rt')
+sprite(panel)
+mark('MODALS')
+for title,hint,sub in [
+    ('Пауза','P   •   Продолжить','Tab   /   К выбору миссии'),
+    ('Победа','Пробел   •   Дальше','Следующая миссия открыта'),
+    ('Танк уничтожен','R   •   Повторить','Tab   /   К выбору миссии'),
+    ('Одиночная игра','Пробел   •   Начать','←   /   →     Открытые миссии'),
+    ('Штаб потерян','R   •   Повторить','Уничтожайте врагов на подходе'),
+    ('Кампания пройдена','Tab   •   Выбор миссии','Все 55 миссий завершены')]:
+    box,p=tile(442,177)
+    p.rounded_rectangle((0,0,441,176),16,bg,'#c6a668',2)
+    text(p,(221,43),title,30,white,'mm')
+    text(p,(221,89),hint,21,gold,'mm')
+    text(p,(221,135),sub,15,muted,'mm')
+    sprite(box)
+mark('OBJECTIVES')
+for s in ['Уничтожь все танки противника','Защити штаб и уничтожь врагов','Защити оба штаба и уничтожь врагов']:
+    im,p=tile(442,40,bg)
+    text(p,(221,20),s,17,aqua,'mm')
+    sprite(im)
+mark('MUTE')
+label('выкл.',12,50,18,gold)
+mark('HQTAG')
+label('ШТАБ',12,44,18,aqua)
+files={f.name.lower():f for f in (D/'levels').glob('*.level')}
+names=re.findall(r'levels[\\/]([^"]+.level)"',(D/'levels/episode1.episode').read_text(),re.I)
+campaign=[]
+items=[]
+for idx,file in enumerate(names):
+    level=files[file.lower()].read_text('latin1')
+    props=dict(re.findall('Property Name="(.*?)" Value="(.*?)"',level))
+    terrain,rot=re.search(r'terrain_(\d+)(?:_(\d+))?',level,re.I).groups()
+    start=len(items)
+    players=[];enemies=[]
+    for name,x,y,d in re.findall(r'objects/(\w+).object">\s*<Position X="(\d+)" Y="(\d+)" Direction="(\d) ',level):
+        x,y,d=int(x)*16,int(y)*16,int(d)
+        if name.startswith('generator'):
+            (players if name.endswith('player') else enemies).append((x+24,y+24))
+            continue
+        obj=(objects/(name+'.object')).read_text('latin1')
+        mask=re.search(r'StrategyMask\s+Mask\s*=\s*"([01 ]+)"',obj)[1].split()
+        w,h=len(mask[0])*16,len(mask)*16
+        if d%2:w,h=h,w
+        health=re.search('Name="HitPoints" Value="(\\d+)"',obj)
+        hp=int(health[1]) if health else 1
+        kind={'tree':'TREE','rail':'TRACK','shtab':'HQ','mine':'MINE','dot':'TURRET','bochka':'BARREL','ammo':'BARREL'}.get(name.split('_')[0],'NORMAL')
+        tree=kind=='TREE'
+        if name=='secret_object':kind='HQ';name='house_1x1'
+        img=load_model(name)*4+d
+        items.append((x,y,w,h,hp,img,kind))
+    keys=['GenerateTank'+k for k in ['2','3','4','5','6','5Duel','2CatchMe']]
+    waves=[int(props.get(k) or 0) for k in keys]
+    extra=[int(props.get(k+'Total') or 0) for k in keys]
+    title=label(props['LevelName'],15,192,25,gold)
+    assert 0<len(players)<=3 and 0<len(enemies)<=12 and len(items)-start<=160 and sum(waves)
+    odds=[round(100*float(props.get('ProbBonus'+k) or default)) for k,default in
+          zip(['Upgrade','Armor','Fast','TimeStop','AirStrike','ShtabArmor'],[.30,.18,.16,.13,.13,.1])]
+    campaign.append((defs['GROUND']+int(terrain),int(rot or 0)//90,title,start,len(items)-start,len(players),len(enemies),players,enemies,waves,extra,odds))
+assert len(campaign)==55
+with open('assets.bin','wb') as out:
+    layout=[]
+    for img in sprites:
+        layout.append((img.width,img.height,out.tell()//4))
+        out.write(img.tobytes('raw','BGRA'))
+with open('geometry.bin','wb') as out:np.vstack(vertices).astype('<f4').tofile(out)
+with open('campaign.h','w') as hdr:
+    print('// Generated from the single-player campaign by bake.py',file=hdr)
+    for k,v in defs.items():print('#define',k,v,file=hdr)
+    for typ,name,rows in [('Mesh','meshes',meshes),('SpriteImage','images',layout),('Obstacle','objects',items),('Level','levels',campaign)]:
+        print('static const',typ,name+'[]={',file=hdr)
+        for row in rows:print(init(row)+',',file=hdr)
+        print('};',file=hdr)
+print(len(sprites),'images,',len(items),'objects,',len(campaign),'missions')

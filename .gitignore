@@ -1,0 +1,17 @@
+.DS_Store
+.venv/
+__pycache__/
+*.app/
+*.zip
+*.rar
+*.iso
+*.gz.part-*
+*.exe
+*.wav
+*.icns
+*.bin
+*.bgra
+/native/campaign.h
+/native/Sounds/
+/native/Local.*/
+Data/
