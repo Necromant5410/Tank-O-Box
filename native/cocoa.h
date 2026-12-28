@@ -59,6 +59,7 @@ typedef struct {double width,height;} NSSize;
 @interface NSSound : NSObject
 - (id)initWithContentsOfFile:(NSString *)path byReference:(BOOL)b;
 - (void)setVolume:(float)v;
+- (void)setLoops:(BOOL)flag;
 - (BOOL)play;
 - (BOOL)stop;
 - (BOOL)isPlaying;

@@ -74,7 +74,7 @@ static void model(int id,float x,float y,float h,float turn,float brightness){
             float nx=-co*a.nx-si*a.nz,ny=-si*a.nx+co*a.nz;
             p[i]=brightness<0?project(x+vx+a.h*.39f,y+vy-a.h*.21f,0):project(x+vx,y+vy,h+a.h);
             p[i].u=a.u;p[i].v=a.v;
-            p[i].light=id<TANKS?260:brightness*(170+135*fmaxf(0,.79f*a.nh-.44f*nx+.36f*ny));
+            p[i].light=(id<TANKS||id>=NIGHT)?260:brightness*(170+135*fmaxf(0,.79f*a.nh-.44f*nx+.36f*ny));
         }
         int lo=minInt(p[0].y,minInt(p[1].y,p[2].y)),hi=maxInt(p[0].y,maxInt(p[1].y,p[2].y));
         if(hi>=0&&lo<H&&faceCount<COUNT(faces))
@@ -91,7 +91,7 @@ static void renderStrip(void *context,size_t index){
         float u=cx*16.f-W*.5f*step;
         int v=(int)((cy+dy)*16.f);
         for(int x=0;x<W;x++,u+=step){
-            if((unsigned)v<SIDE&&u>=0&&u<SIDE){
+            if(mode<=PAUSE&&(unsigned)v<SIDE&&u>=0&&u<SIDE){
                 depth[y][x]=q;
                 screen[y][x]=ground[v][(int)u];
             }else{
@@ -116,7 +116,7 @@ static void floorPlane(void){
     memset(shadow,0,sizeof shadow);faceCount=0;
     for(int i=0;i<TANKS;i++)model(i,22.5f,22.5f,-.14f,0,1);
 }
-static int variant(int type){return type?(type==6?7:type==7?4:type+3):upgrade;}
+static int variant(int type){return type?type+3:upgrade;}
 
 static void overlay(int img,int x,int y,int w,int h,int alpha,int tint){
     SpriteImage a=images[img];
@@ -156,7 +156,7 @@ static void hud(void){
     digits(score,5,4,64);
     int count[5]={0};
     for(int j=0;j<7;j++)count[j<5?j:j==5?3:0]+=pending[j];
-    for(int j=1;j<MAX_TANKS;j++)if(tank[j].hp)count[variant(tank[j].type)-4]++;
+    for(int j=1;j<MAX_TANKS;j++)if(tank[j].hp)count[tank[j].type==6?3:tank[j].type==7?0:tank[j].type-1]++;
     for(int j=0;j<5;j++){
         int x=335+77*j;
         box(x,4,58,57,0x291c1a,86);
@@ -179,14 +179,23 @@ static void hud(void){
     if(messageTime&&message==UPGRADE){
         box(808,row,204,30,0x101f22,185);stamp(WEAPONS+upgrade,816,row+2);
     }
-    if(mode){
-        int modal=failedHQ?4:mode==WIN&&levelId==COUNT(levels)-1?5:mode-1;
-        box(0,0,W,H,0x121929,54);
-        stamp(MODALS+modal,291,289);
-        if(mode==TITLE)stamp(OBJECTIVES+minInt(2,totalHQ),291,474);
-        box(392,242,240,36,0x14262a,235);
-        digits(levelId+1,403,249,22);stamp(level->title,435,247);
+    if(noMusic){
+        box(847,6,95,22,0x152424,200);
+        for(int j=0;j<3;j++)box(861+6*j,11+2*j,3,12-2*j,0xffc865,230);
+        stamp(MUTE,885,8);
     }
+    if(structures){
+        box(10,H-56,172,42,0x100e08,190);
+        int col=0;
+        for(int i=0;i<level->count;i++)if(map[i].hp&&(map[i].kind==TURRET||map[i].kind==FACTORY)){
+            if(col<5){
+                box(19+col*31,H-41,24,14,0xd8a25a,230);
+                box(24+col*31,H-47,14,6,0xd8a25a,230);
+                col++;
+            }
+        }
+    }
+    if(mode==PAUSE)stamp(MODALS,291,289);
 }
 static void effects(void){
     for(int i=0;i<COUNT(shots);i++){
@@ -234,7 +243,103 @@ static void effects(void){
         }
     }
 }
+static void raster(void){
+#ifdef __APPLE__
+    dispatch_apply_f(STRIPS,NULL,NULL,renderStrip);
+#else
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for(int band=0;band<STRIPS;band++)renderStrip(NULL,band);
+#endif
+}
+// Layout uses the menu's own font, night desk, mission notes and models.
+static void titleLine(const char *str,int center,int y,int size,int tint){
+    int w=size*42/64;
+    int x=center-(int)strlen(str)*w/2;
+    for(;*str;str++,x+=w){
+        int id=glyph[(unsigned char)*str];
+        if(id&&*str!=' '){
+            overlay(id,x+2,y+3,w,size,220,0x090300);
+            overlay(id,x,y,w,size,255,tint);
+        }
+    }
+}
+static void showUnit(int mesh){
+    // Reuse the combat model for the inspection view on briefing cards.
+    faceCount=0;
+    model(mesh,cx,cy,0,1.55f,1.2f);
+    float l=W,r=0,t=H,b=0;
+    for(int i=0;i<faceCount;i++){
+        Projected v[]={faces[i].a,faces[i].b,faces[i].c};
+        for(int j=0;j<3;j++){
+            l=fminf(l,v[j].x);r=fmaxf(r,v[j].x);
+            t=fminf(t,v[j].y);b=fmaxf(b,v[j].y);
+        }
+    }
+    if(r<=l||b<=t)return;
+    float factor=126/fmaxf(r-l,b-t);
+    for(int y=322;y<478;y++)memset(depth[y]+652,0,162*sizeof(float));
+    disk(735,410,80,0x100c08,245);
+    for(int i=0;i<faceCount;i++){
+        Face f=faces[i];
+        Projected v[]={f.a,f.b,f.c};
+        for(int j=0;j<3;j++){
+            v[j].x=733+(v[j].x-(r+l)/2)*factor;
+            v[j].y=400+(v[j].y-(t+b)/2)*factor;
+        }
+        triangle(v[0],v[1],v[2],f.img,0,322,478);
+    }
+}
+static void menu(void){
+    scale=16.2f;cx=22.5f;cy=23.1f;faceCount=0;
+    for(int i=NIGHT;i<COUNT(meshes);i++)model(i,22.5,22.5,0,0,1);
+    raster();
+    box(0,0,W,H,0x080408,68);
+    box(191,76,642,620,0x100b09,160);
+    box(191,76,642,2,0xdcb673,160);
+    box(191,694,642,2,0xdcb673,160);
+    int headingY=105;
+    char line[64];
+    if(mode==WIN||mode==LOST){
+        titleLine(mode==WIN?"MISSION SUMMARY":"MISSION FAILED",512,headingY,46,-1);
+        const char *labels[]={"SCORE","BONUS SCORE","TOTAL","BONUS LIVES","HISCORE"};
+        int values[]={score-startScore-bonusScore,bonusScore,score,bonusLives,record};
+        for(int i=0;i<5;i++){
+            titleLine(labels[i],374,224+61*i,29,0xffe6b3);
+            digits(values[i],588,218+61*i,36);
+        }
+        titleLine(failedHQ?"HQ DESTROYED":mode==LOST?"R - RETRY":
+            levelId%MISSIONS==MISSIONS-1?"CAMPAIGN COMPLETE":"ENTER - NEXT",512,556,35,-1);
+        titleLine("TAB - MENU",512,638,23,0xffe6b3);
+        return;
+    }
+    if(menuPage){
+        titleLine("CONTROLS",512,headingY,51,-1);
+        const char *controls[]={"ARROWS OR WASD  -  MOVE","SPACE  -  FIRE","V  -  CAMERA","P  -  PAUSE","R  -  RETRY","M  -  MUTE ALL","N  -  MUSIC","TAB  -  MISSIONS","ESC  -  EXIT"};
+        for(int i=0;i<COUNT(controls);i++)titleLine(controls[i],512,190+44*i,26,0xffe6b3);
+        titleLine("ENTER - BACK",512,618,32,-1);
+        return;
+    }
+    titleLine("1 PLAYER",512,headingY,48,-1);
+    titleLine(extraMode()?"EXTRA MODE":"ARCADE MODE",512,179,34,0xffdb90);
+    titleLine("UP - DOWN   MODE",512,222,18,0xf2e8d3);
+    snprintf(line,sizeof line,"MISSION %02d",levelId%MISSIONS+1);
+    titleLine(line,417,265,28,-1);stamp(level->title,546,266);
+    if(level->card){
+        overlay(level->card,220,333,441,132,256,-1);
+        showUnit(level->figure);
+    }else{
+        titleLine(totalHQ>1?"DEFEND BOTH BASES":totalHQ?"DEFEND YOUR HQ":"DESTROY ENEMY TANKS",512,349,29,0xffe6b3);
+        if(structures)titleLine("DESTROY ENEMY BUILDINGS",512,393,27,0xffdb90);
+        snprintf(line,sizeof line,"ENEMIES  %d",left);titleLine(line,512,454,26,-1);
+    }
+    titleLine("LEFT - RIGHT   MISSION",512,521,20,0xf2e8d3);
+    titleLine("START",512,561,47,-1);
+    titleLine("ENTER OR FIRE      H - CONTROLS",512,639,22,0xffdb90);
+}
 static void draw(void){
+    if(mode>PAUSE){menu();return;}
     scale=overview?14.f:21.45f;
     cx=overview?22.5f:22.5f+fminf(9.5f,fmaxf(-9.5f,(camX-22.5f)*1.07f));
     cy=overview?24.f:23.6f+fminf(6,fmaxf(-6,(camY-22.5f)*.49f));
@@ -260,14 +365,7 @@ static void draw(void){
             model(TANKS+variant(e.type),e.x/16.f,e.y/16.f,-.32f,e.dir+2,.27f);
         }
     }
-#ifdef __APPLE__
-    dispatch_apply_f(STRIPS,NULL,NULL,renderStrip);
-#else
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-    for(int band=0;band<STRIPS;band++)renderStrip(NULL,band);
-#endif
+    raster();
     for(int i=0;i<level->count;i++){
         Obstacle o=map[i];
         if(o.hp&&o.kind!=HQ&&o.kind!=MINE)continue;
@@ -281,6 +379,7 @@ static void draw(void){
     }
     for(int i=1;i<MAX_TANKS;i++)if(tank[i].hp){
         Projected p=project(tank[i].x/16.f,tank[i].y/16.f,1);
+        if(tank[i].frozen)disk(p.x,p.y,38,0x83cdfe,103);
         if(p.x<0||p.x>=W||p.y<0||p.y>=H){
             int a=maxInt(9,minInt(W-10,p.x)),b=maxInt(9,minInt(H-10,p.y));
             disk(a,b,10,0x421d0c,230);disk(a,b,7,0xff632b,255);

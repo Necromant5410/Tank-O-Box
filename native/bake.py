@@ -41,10 +41,10 @@ def batch(arr,tex):
 @lru_cache(None)
 def load_model(name):
     tank=name.startswith('tank')
-    tree=name.startswith('tree')
     src=(objects/((name[:11] if name.startswith("tank_01_3x3_") else name).replace('tube_3x1','tube_1x3')+'.scene')).read_text('latin1')
     pairs=re.findall(r'Source="data/objects/models/([^"]+)"[^>]*>.*?Diffuse Image="data/objects/textures/([^"]+)"',src[src.find('Source="data/objects/models/'+name):] if name.startswith('tank_01_3x3_') else src,re.S|re.I)
-    model,tex=next(((p,t) for p,t in pairs if p.lower().startswith(name+'_poly')),pairs[0]) if tank else pairs[0]
+    base=name.replace('_fast','').replace('_duel','')
+    model,tex=next(((p,t) for p,t in pairs if p.lower().startswith(base+'_poly')),pairs[0]) if tank else pairs[0]
     if name=="fabrica_6x12":model,tex=pairs[2]
     if name=="shtab_6x6": model,tex=next((p,t) for p,t in pairs if '_body-' in p.lower())
     if name.startswith("tank_01_3x3_"):
@@ -54,7 +54,7 @@ def load_model(name):
     arr=read_mesh(path)
     folder=objects/'textures'
     img=next(p for p in folder.iterdir() if p.stem.lower()==tex.lower())
-    if name in ('tank_02_3x3','tank_06_3x3'):
+    if base in ('tank_02_3x3','tank_06_3x3'):
         for shift,file in re.findall(r'Position="([^"]+)" Source="data/objects/models/(tank_0[26]_3x3_pCylinder[^"]+)"',src):
             wheel=read_mesh(objects/'models'/file.lower())
             wheel[:,:3]+=np.fromstring(shift,sep=' ')
@@ -65,10 +65,11 @@ def load_model(name):
     batch(arr,texture(img))
     return len(meshes)-1
 
-def scene():
-    src=(D/'interface/_day.scene').read_text()
-    for path,body in re.findall(r'Source="data/interface/models/(scene_2_[^"]+)">(.*?)</ModelFixed>',src,re.S|re.I):
-        if "pPlane" in path:continue
+def scene(night=False):
+    src=(D/('interface/_night.scene' if night else 'interface/_day.scene')).read_text()
+    prefix='scene_n_2_' if night else 'scene_2_'
+    for path,body in re.findall(r'Source="data/interface/models/(scene_(?:n_)?2_[^"]+)">(.*?)</ModelFixed>',src,re.S|re.I):
+        if "pPlane" in path or not path.lower().startswith(prefix):continue
         arr=read_mesh(D/'interface/models'/path.lower())
         n=0
         for count,name in re.findall(r'TrianglesCount="(\d+)".*?<Emissive Image="data/interface/textures/([^"]+)"',body,re.S):
@@ -76,7 +77,7 @@ def scene():
             batch(arr[n:end],texture(D/'interface/textures'/(name+'.jpg')))
             n=end
         assert n==len(arr)
-    assert len(meshes)==17
+    if not night:assert len(meshes)==17
 def font(sz):
     path='/System/Library/Fonts/Supplemental/Arial Bold.ttf' if sys.platform=='darwin' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
     return ImageFont.truetype(path,sz)
@@ -115,6 +116,8 @@ scene()
 defs['TANKS']=len(meshes)
 for name in ['tank_01_3x3','tank_01_3x3_0','tank_01_3x3_1','tank_01_3x3_2']+['tank_0%d_3x3'%i for i in range(2,7)]:
     load_model(name)
+load_model('tank_05_duel_3x3')
+load_model('tank_02_fast_3x3')
 defs['CHUTE']=len(meshes)
 chute=read_mesh(objects/'models/parashute_polysurface1.model')
 chute[:,1]-=chute[:,1].min()
@@ -177,10 +180,25 @@ mark('HQTAG')
 label('ШТАБ',12,44,18,aqua)
 files={f.name.lower():f for f in (D/'levels').glob('*.level')}
 names=re.findall(r'levels[\\/]([^"]+.level)"',(D/'levels/episode1.episode').read_text(),re.I)
+episode=(D/'levels/episode1.episode').read_text()
+common=dict(re.findall('Property Name="(.*?)" Value="(.*?)"',(D/'levels/common_tutorial.level').read_text()))
+extra={f.name.lower():f for f in (D/'levels/surv').glob('*.level')}
+info={}
+scenes={f.stem.lower():f for f in (D/'levels').glob('*.scene')}
+brief=None
+for node in re.findall(r'ScreenName="([^"]+)"',episode):
+    n=node.replace(chr(92),'/').split('/')[-1].lower()
+    if n.startswith('briefing'):brief=scenes[n.split('.')[0]]
+    if n.endswith('.level') and brief:
+        info[n]=brief
+        brief=None
 campaign=[]
 items=[]
-for idx,file in enumerate(names):
-    level=files[file.lower()].read_text('latin1')
+extra_episode=(D/'levels/episode1_extra.episode').read_text()
+extra_names=re.findall(r'surv[\\/]([^"]+.level)"',extra_episode,re.I)
+assert len(names)==len(extra_names)==55
+for idx,file in enumerate(names+extra_names):
+    level=(files if idx<55 else extra)[file.lower()].read_text('latin1')
     props=dict(re.findall('Property Name="(.*?)" Value="(.*?)"',level))
     terrain,rot=re.search(r'terrain_(\d+)(?:_(\d+))?',level,re.I).groups()
     start=len(items)
@@ -196,20 +214,37 @@ for idx,file in enumerate(names):
         if d%2:w,h=h,w
         health=re.search('Name="HitPoints" Value="(\\d+)"',obj)
         hp=int(health[1]) if health else 1
-        kind={'tree':'TREE','rail':'TRACK','shtab':'HQ','mine':'MINE','dot':'TURRET','bochka':'BARREL','ammo':'BARREL'}.get(name.split('_')[0],'NORMAL')
-        tree=kind=='TREE'
+        kind={'tree':'TREE','rail':'TRACK','shtab':'HQ','mine':'MINE','dot':'TURRET','fabrica':'FACTORY','radar':'RADAR','bochka':'BARREL','ammo':'BARREL'}.get(name.split('_')[0],'NORMAL')
         if name=='secret_object':kind='HQ';name='house_1x1'
         img=load_model(name)*4+d
         items.append((x,y,w,h,hp,img,kind))
     keys=['GenerateTank'+k for k in ['2','3','4','5','6','5Duel','2CatchMe']]
     waves=[int(props.get(k) or 0) for k in keys]
-    extra=[int(props.get(k+'Total') or 0) for k in keys]
+    extraCounts=[int(props.get(k+'Total') or 0) for k in keys]
     title=label(props['LevelName'],15,192,25,gold)
     assert 0<len(players)<=3 and 0<len(enemies)<=12 and len(items)-start<=160 and sum(waves)
-    odds=[round(100*float(props.get('ProbBonus'+k) or default)) for k,default in
-          zip(['Upgrade','Armor','Fast','TimeStop','AirStrike','ShtabArmor'],[.30,.18,.16,.13,.13,.1])]
-    campaign.append((defs['GROUND']+int(terrain),int(rot or 0)//90,title,start,len(items)-start,len(players),len(enemies),players,enemies,waves,extra,odds))
-assert len(campaign)==55
+    odds=[round(100000*float(props.get('ProbBonus'+k) or common['ProbBonus'+k])) for k in ['Upgrade','Armor','Fast','TimeStop','AirStrike','ShtabArmor']]
+    music=int('music/energy' in level.lower())
+    card=figure=0
+    if idx<55 and file.lower() in info:
+        scene_text=info[file.lower()].read_text('latin1')
+        lines=re.findall(r'\bText="([^"]*)"',scene_text)
+        artname=re.search(r'Name="Picture".*?Children="data/objects/([^"]+).scene"',scene_text,re.I)[1].lower()
+        figure=load_model(artname)
+        im,p=tile(530,158)
+        for i,line in enumerate(lines[1:6]):
+            p.text((2,30*i),line,font=font(20),fill=white)
+        card=sprite(im)
+    campaign.append((defs['GROUND']+int(terrain),int(rot or 0)//90,title,start,len(items)-start,len(players),len(enemies),players,enemies,waves,extraCounts,odds,music,card,figure))
+assert len(campaign)==110
+defs['NIGHT']=len(meshes)
+scene(True)
+assert len(meshes)==defs['NIGHT']+18
+sheet=sprites[texture(D/'fonts/bc.gif')]
+glyph=[0]*128
+for code,x,y,w in re.findall(r'Code="(\d+)" X="(\d+)" Y="(\d+)" Height="64" Width="(\d+)"',(D/'fonts/bc.font').read_text()):
+    x,y,w=map(int,(x,y,w))
+    if int(code)<128:glyph[int(code)]=sprite(sheet.crop((x,y,x+w,y+64)))
 with open('assets.bin','wb') as out:
     layout=[]
     for img in sprites:
@@ -218,6 +253,14 @@ with open('assets.bin','wb') as out:
 with open('geometry.bin','wb') as out:np.vstack(vertices).astype('<f4').tofile(out)
 with open('campaign.h','w') as hdr:
     print('// Generated from the single-player campaign by bake.py',file=hdr)
+    print('static const int glyph[128]='+init(glyph)+';',file=hdr)
+    stats=[]
+    for unit in ['2','3','4','5','6','5_duel','2_catch_me']:
+        src=(objects/('tank_'+unit+'.object')).read_text('latin1')
+        stats.append(dict(re.findall('Property Name="(.*?)" Value="(.*?)"',src)))
+    for key,name in [('Speed','speed'),('HitPoints','hp'),('HitScore','hitScore'),('ExplodeScore','points')]:
+        values=[0]+[round(float(t[key])*(10 if key=='Speed' else 1)) for t in stats]
+        print('static const int '+name+'[]='+init(values)+';',file=hdr)
     for k,v in defs.items():print('#define',k,v,file=hdr)
     for typ,name,rows in [('Mesh','meshes',meshes),('SpriteImage','images',layout),('Obstacle','objects',items),('Level','levels',campaign)]:
         print('static const',typ,name+'[]={',file=hdr)
