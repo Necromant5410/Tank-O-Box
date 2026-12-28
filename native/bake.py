@@ -1,8 +1,9 @@
 """Pack supplied 3D meshes, images and maps. Run from native/ with a Data directory argument."""
 from pathlib import Path
+from motion import write_motion
 import re,sys
 import numpy as np
-from PIL import Image,ImageDraw,ImageFont
+from PIL import Image,ImageDraw,ImageFont,ImageFilter
 D=Path(sys.argv[1])
 objects=D/'objects'
 sprites=[]
@@ -20,6 +21,8 @@ def texture(path):
     pic=Image.open(path).convert('RGBA')
     alpha=path.with_name(path.stem+'_a.gif')
     if alpha.exists():pic.putalpha(Image.open(alpha).convert('L').resize(pic.size))
+    if path.stem.startswith('tree_'):
+        pic=pic.filter(ImageFilter.GaussianBlur(.85))
     return sprite(pic)
 
 def read_mesh(path):
@@ -60,7 +63,7 @@ def load_model(name):
             wheel[:,:3]+=np.fromstring(shift,sep=' ')
             arr=np.concatenate([arr,wheel])
     if name.startswith('tank_01_3x3_'):arr[:,1]-=arr[:,1].min()
-    if name.startswith('tree'):arr[:,:3]*=1.4
+    if name.startswith('tree'):arr[:,:3]*=1.5
     if name=='mine':arr[:,:3]*=.4
     batch(arr,texture(img))
     return len(meshes)-1
@@ -120,8 +123,25 @@ load_model('tank_05_duel_3x3')
 load_model('tank_02_fast_3x3')
 defs['CHUTE']=len(meshes)
 chute=read_mesh(objects/'models/parashute_polysurface1.model')
-chute[:,1]-=chute[:,1].min()
+chute[:,:3]*=1.13895
 batch(chute,texture(objects/'textures/parashute.jpg'))
+defs['MISSILE']=len(meshes)
+batch(read_mesh(objects/'models/rocket_pcylinder1.model'),texture(objects/'textures/rocket.gif'))
+defs['FALLEN']=len(meshes)
+batch(read_mesh(objects/'models/wall_1x3_polysurface2-wall_1x3_death0.model'),texture(objects/'textures/wall_l.jpg'))
+defs['FRAGMENTS']=len(meshes)
+for n,scale in enumerate([(1,1,.163709),(.126246,1,1),(1,1,.219467),(.180537,1,1)],1):
+    part=read_mesh(objects/('models/exp6_fin_pcube%d-exp6_fin_locator1.model'%n))
+    part[:,:3]*=np.array(scale)*.756525
+    batch(part,texture(objects/'textures/dot_l.jpg'))
+for n in [1,2]:
+    mark('BURST'+str(n))
+    for i in range(16):texture(objects/('textures/bmp%d/exp_%02d.gif'%(n,i)))
+mark('SCOREPOP')
+for amount in (200,400,700,1200,2200,5000,2500):
+    texture(D/('textures/%d.gif'%amount))
+mark('SNOW')
+texture(D/'textures/snow.gif')
 # A single texture per terrain. Rotate once on entering the level.
 mark('GROUND')
 for i in range(12):
@@ -200,7 +220,14 @@ assert len(names)==len(extra_names)==55
 for idx,file in enumerate(names+extra_names):
     level=(files if idx<55 else extra)[file.lower()].read_text('latin1')
     props=dict(re.findall('Property Name="(.*?)" Value="(.*?)"',level))
-    terrain,rot=re.search(r'terrain_(\d+)(?:_(\d+))?',level,re.I).groups()
+    scene_file=re.search(r'terrain_\w+\.scene',level,re.I)[0].lower()
+    terrain_scene=(D/'levels/Terrains'/scene_file).read_text()
+    terrain=re.search(r'Diffuse Image=".*?terrain_(\d+)',terrain_scene,re.I)[1]
+    orientation=re.search(r'<ModelFixed[^>]*Rotation="0 (.*?) 0"',terrain_scene)
+    rot=round(-float(orientation[1])/(np.pi/2))%4 if orientation else 0
+    lighting=2 if '_evening' in terrain_scene else int('Type="POINT"' in terrain_scene)
+    snow=int('_snow.scene' in terrain_scene)
+
     start=len(items)
     players=[];enemies=[]
     for name,x,y,d in re.findall(r'objects/(\w+).object">\s*<Position X="(\d+)" Y="(\d+)" Direction="(\d) ',level):
@@ -215,13 +242,14 @@ for idx,file in enumerate(names+extra_names):
         health=re.search('Name="HitPoints" Value="(\\d+)"',obj)
         hp=int(health[1]) if health else 1
         kind={'tree':'TREE','rail':'TRACK','shtab':'HQ','mine':'MINE','dot':'TURRET','fabrica':'FACTORY','radar':'RADAR','bochka':'BARREL','ammo':'BARREL'}.get(name.split('_')[0],'NORMAL')
+        if name=='wall_1x3':kind='FENCE'
         if name=='secret_object':kind='HQ';name='house_1x1'
         img=load_model(name)*4+d
         items.append((x,y,w,h,hp,img,kind))
     keys=['GenerateTank'+k for k in ['2','3','4','5','6','5Duel','2CatchMe']]
     waves=[int(props.get(k) or 0) for k in keys]
     extraCounts=[int(props.get(k+'Total') or 0) for k in keys]
-    title=label(props['LevelName'],15,192,25,gold)
+    title=label(props['LevelName'],22,350,34,gold)
     assert 0<len(players)<=3 and 0<len(enemies)<=12 and len(items)-start<=160 and sum(waves)
     odds=[round(100000*float(props.get('ProbBonus'+k) or common['ProbBonus'+k])) for k in ['Upgrade','Armor','Fast','TimeStop','AirStrike','ShtabArmor']]
     music=int('music/energy' in level.lower())
@@ -235,7 +263,7 @@ for idx,file in enumerate(names+extra_names):
         for i,line in enumerate(lines[1:6]):
             p.text((2,30*i),line,font=font(20),fill=white)
         card=sprite(im)
-    campaign.append((defs['GROUND']+int(terrain),int(rot or 0)//90,title,start,len(items)-start,len(players),len(enemies),players,enemies,waves,extraCounts,odds,music,card,figure))
+    campaign.append((defs['GROUND']+int(terrain),rot,title,start,len(items)-start,len(players),len(enemies),players,enemies,waves,extraCounts,odds,music,card,figure,lighting,snow))
 assert len(campaign)==110
 defs['NIGHT']=len(meshes)
 scene(True)
@@ -253,7 +281,21 @@ with open('assets.bin','wb') as out:
 with open('geometry.bin','wb') as out:np.vstack(vertices).astype('<f4').tofile(out)
 with open('campaign.h','w') as hdr:
     print('// Generated from the single-player campaign by bake.py',file=hdr)
+    print('static const char *const missionNames[]='+init(['"'+dict(re.findall('Property Name="(.*?)" Value="(.*?)"',files[n.lower()].read_text('latin1')))['LevelName'].replace('"','')+'"' for n in names])+';',file=hdr)
     print('static const int glyph[128]='+init(glyph)+';',file=hdr)
+    write_motion(hdr,objects)
+    base=(D/'levels/level_base.scene').read_text()
+    cam=(objects/'level_camera.object').read_text()
+    defs['CAMERA_TILT']=abs(float(re.search('CameraPerspective.*Rotation="(.*?) 0 0"',base)[1]))
+    defs['CAMERA_FOV']=float(re.search('Fov="(.*?)"',base)[1])
+    defs['CAMERA_SHIFT']=float(re.search('MovementShift="(.*?)"',cam)[1])
+    defs['CAMERA_SHIFT_SPEED']=float(re.search('MovementShiftSpeed="(.*?)"',cam)[1])
+    defs['CAMERA_SPEED']=float(re.search(' Speed="(.*?)"',cam)[1])
+    mapping=[0]*5
+    for unit,slot in re.findall('PropertyName="GenerateTank([2-6])Total" NodeName="txtEnemyCount([0-4])"',(D/'levels/common_tutorial.level').read_text()):
+        mapping[int(slot)]=int(unit)-2
+    assert sorted(mapping)==list(range(5))
+    print('static const int hudOrder[]='+init(mapping)+';',file=hdr)
     stats=[]
     for unit in ['2','3','4','5','6','5_duel','2_catch_me']:
         src=(objects/('tank_'+unit+'.object')).read_text('latin1')

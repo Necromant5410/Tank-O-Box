@@ -37,7 +37,7 @@ static void syncGame(void) {
         playing=next;
         if(playing>=0)[music[playing] play];
     }
-    int moving=mode==PLAY&&!muted&&(keys[0]||keys[1]||keys[2]||keys[13]||
+    int moving=mode==PLAY&&!tank[0].grace&&!muted&&(keys[0]||keys[1]||keys[2]||keys[13]||
                                       keys[123]||keys[124]||keys[125]||keys[126]);
     if(moving&&![clips[MOTOR] isPlaying])[clips[MOTOR] play];
     if(!moving&&[clips[MOTOR] isPlaying])[clips[MOTOR] stop];
@@ -79,6 +79,7 @@ static void syncGame(void) {
         return;
     }
     key(k,1);
+    if(exitRequested){[[NSApplication sharedApplication] terminate:self];return;}
     syncGame();
     [self setNeedsDisplay:YES];
 }
@@ -90,14 +91,14 @@ static void syncGame(void) {
     struct timespec stamp;
     clock_gettime(CLOCK_MONOTONIC,&stamp);
     double now=(double)stamp.tv_sec+stamp.tv_nsec*1e-9;
-    if(mode!=PLAY){last=now;debt=0;return;}
+    if(mode!=PLAY&&!resultTime){last=now;debt=0;return;}
     debt+=last?fmin(0.10,now-last):1.0/FPS;
     last=now;
     if (![[self window] isKeyWindow]) {
         memset(keys,0,sizeof keys);
         if (mode==PLAY) mode=PAUSE;
     }
-    while(debt>=1.0/FPS&&mode==PLAY){update();debt-=1.0/FPS;}
+    while(debt>=1.0/FPS&&(mode==PLAY||resultTime)){update();debt-=1.0/FPS;}
     syncGame();
     [self setNeedsDisplay:YES];
 }
@@ -145,7 +146,7 @@ int main(void) {
         extraScore=minInt(100000000,maxInt(0,(int)[prefs integerForKey:@"extraScore"]));
         noMusic=!![prefs integerForKey:@"noMusic"];
         loadEffects();
-        prepare(unlocked,0);
+        prepare(unlocked,0);menuPage=HOME;
 
         Controller *controller=[Controller new];
         [app setDelegate:controller];

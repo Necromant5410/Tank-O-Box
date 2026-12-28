@@ -37,7 +37,7 @@ def extract(archive, tmp, music=True):
                 dest=tmp/rel.name
             elif rel.suffix.lower()=='.wav' and rel.stem in SOUNDS:
                 dest=tmp/'Sounds'/rel.name
-            elif rel.suffix.lower() in {'.scene','.gif','.jpg','.model','.font','.level','.episode','.object'}:
+            elif rel.suffix.lower() in {'.scene','.anim','.gif','.jpg','.model','.font','.level','.episode','.object'}:
                 dest=tmp/rel
             else:
                 continue

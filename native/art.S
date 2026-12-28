@@ -9,7 +9,7 @@ _pixels:
 .balign 4
 pixels:
 #endif
-// pack version 4.1
+// pack version 5.1
 .incbin "assets.bin"
 #ifndef __APPLE__
 .section .note.GNU-stack,"",@progbits
